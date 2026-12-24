@@ -183,8 +183,14 @@ pub fn parse_e_frame(stream: &mut BBLDataStream, debug: bool) -> Result<EventFra
                     Err(_) => break,
                 }
             }
-            let is_end_message = payload == END_OF_LOG_MESSAGE
-                || (payload.starts_with(END_OF_LOG_INAV_PREFIX) && payload.ends_with(b")"));
+            // INAV writes the disarm reason with %d: a non-negative enum, so digits only.
+            let is_inav_end = payload
+                .strip_prefix(END_OF_LOG_INAV_PREFIX)
+                .and_then(|rest| rest.strip_suffix(b")"))
+                .is_some_and(|reason| {
+                    !reason.is_empty() && reason.iter().all(|b| b.is_ascii_digit())
+                });
+            let is_end_message = payload == END_OF_LOG_MESSAGE || is_inav_end;
             if terminated && is_end_message {
                 stream.end_here();
                 data = Some(EventData::LogEnd);
@@ -310,6 +316,24 @@ mod tests {
         let frame = parse_e_frame(&mut stream, false).unwrap();
         assert_eq!(frame.event_name, "Log clean end");
         assert_eq!(stream.pos, data.len() - 1);
+        assert!(stream.eof);
+    }
+
+    #[test]
+    fn log_end_inav_reason_must_be_digits() {
+        let mut bad = vec![EVENT_LOG_END];
+        bad.extend_from_slice(b"End of log (disarm reason:x)\0");
+        bad.extend_from_slice(&[b'I', 0x01]);
+        let mut stream = BBLDataStream::new(&bad);
+        let frame = parse_e_frame(&mut stream, false).unwrap();
+        assert_eq!(frame.event_name, "Unknown event type: 255");
+        assert!(!stream.eof, "non-numeric reason must not end the stream");
+
+        let mut good = vec![EVENT_LOG_END];
+        good.extend_from_slice(b"End of log (disarm reason:7)\0");
+        let mut stream = BBLDataStream::new(&good);
+        let frame = parse_e_frame(&mut stream, false).unwrap();
+        assert_eq!(frame.event_name, "Log clean end");
         assert!(stream.eof);
     }
 
