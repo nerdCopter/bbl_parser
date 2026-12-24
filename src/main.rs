@@ -32,6 +32,7 @@ use bbl_parser::types::{BBLHeader, DecodedFrame, FrameDefinition, FrameStats};
 // Import simulation options from crate library
 use bbl_parser::current_meter::CurrentMeterParams;
 use bbl_parser::export::SimulationOptions;
+use bbl_parser::imu::{parse_degrees_minutes, ImuOptions};
 
 // Import ExportOptions from crate library
 use bbl_parser::ExportOptions;
@@ -340,6 +341,41 @@ fn build_command() -> Command {
                 .action(clap::ArgAction::SetTrue),
         )
         .arg(
+            Arg::new("simulate-imu")
+                .long("simulate-imu")
+                .help("Add roll, pitch and heading columns estimated from gyro, accelerometer and magnetometer")
+                .action(clap::ArgAction::SetTrue),
+        )
+        .arg(
+            Arg::new("imu-ignore-mag")
+                .long("imu-ignore-mag")
+                .help("Ignore magnetometer data when estimating heading for --simulate-imu")
+                .action(clap::ArgAction::SetTrue),
+        )
+        .arg(
+            Arg::new("include-imu-degrees")
+                .long("include-imu-degrees")
+                .help("Label the --simulate-imu columns with (deg)")
+                .action(clap::ArgAction::SetTrue),
+        )
+        .arg(
+            Arg::new("declination")
+                .long("declination")
+                .value_name("DEG.MIN")
+                .help("Magnetic declination in degrees.minutes (e.g. -12.58) for --simulate-imu")
+                .allow_negative_numbers(true)
+                .value_parser(clap::value_parser!(f64))
+                .conflicts_with("declination-dec"),
+        )
+        .arg(
+            Arg::new("declination-dec")
+                .long("declination-dec")
+                .value_name("DEGREES")
+                .help("Magnetic declination in decimal degrees (e.g. -12.97) for --simulate-imu")
+                .allow_negative_numbers(true)
+                .value_parser(clap::value_parser!(f64)),
+        )
+        .arg(
             Arg::new("simulate-current-meter")
                 .long("simulate-current-meter")
                 .help("Add a virtual current estimated from throttle (currentVirtual, energyCumulativeVirtual)")
@@ -405,6 +441,22 @@ fn main() -> Result<()> {
         simulation.current_meter = Some(CurrentMeterParams {
             offset: matches.get_one::<i16>("sim-current-meter-offset").copied(),
             scale: matches.get_one::<i16>("sim-current-meter-scale").copied(),
+        });
+    }
+
+    if matches.get_flag("simulate-imu") {
+        let declination_degrees = if let Some(v) = matches.get_one::<f64>("declination") {
+            parse_degrees_minutes(*v)
+        } else {
+            matches
+                .get_one::<f64>("declination-dec")
+                .copied()
+                .unwrap_or(0.0)
+        };
+        simulation.imu = Some(ImuOptions {
+            ignore_mag: matches.get_flag("imu-ignore-mag"),
+            declination_degrees,
+            include_degrees_label: matches.get_flag("include-imu-degrees"),
         });
     }
 

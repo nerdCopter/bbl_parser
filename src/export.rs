@@ -8,6 +8,8 @@ use crate::conversion::*;
 use crate::current_meter::{
     resolve_current_meter_params, CurrentMeterParams, ThrottleScaling, VirtualCurrentMeter,
 };
+#[cfg(feature = "csv")]
+use crate::imu::{imu_scaling_from_header, radians_to_degrees, ImuEstimator, ImuOptions};
 use crate::types::*;
 #[cfg(feature = "csv")]
 use anyhow::Context;
@@ -73,6 +75,46 @@ pub struct SimulationOptions {
     /// estimated from `rcCommand[3]`. `None` leaves them out.
     #[cfg(feature = "csv")]
     pub current_meter: Option<CurrentMeterParams>,
+    /// Add `roll`, `pitch` and `heading` columns (degrees) estimated from gyro,
+    /// accelerometer and magnetometer fields. `None` leaves them out. A log
+    /// without gyro or accelerometer fields gets no columns.
+    #[cfg(feature = "csv")]
+    pub imu: Option<ImuOptions>,
+}
+
+/// Main-frame field names that feed the attitude simulation.
+#[cfg(feature = "csv")]
+struct ImuKeys {
+    gyro: [String; 3],
+    acc: [String; 3],
+    mag: Option<[String; 3]>,
+}
+
+#[cfg(feature = "csv")]
+fn imu_keys(header: &BBLHeader) -> Option<ImuKeys> {
+    let names = &header.i_frame_def.field_names;
+    let last_match = |candidates: [String; 2]| -> Option<String> {
+        names
+            .iter()
+            .rev()
+            .map(|n| n.trim())
+            .find(|n| candidates.iter().any(|c| c == n))
+            .map(str::to_string)
+    };
+    let triple = |prefixes: &[&str]| -> Option<[String; 3]> {
+        let mut out: [String; 3] = Default::default();
+        for (axis, slot) in out.iter_mut().enumerate() {
+            let a = format!("{}[{axis}]", prefixes[0]);
+            let b = format!("{}[{axis}]", prefixes.get(1).unwrap_or(&prefixes[0]));
+            *slot = last_match([a, b])?;
+        }
+        Some(out)
+    };
+    Some(ImuKeys {
+        gyro: triple(&["gyroADC", "gyroData"])?,
+        acc: triple(&["accSmooth"])?,
+        mag: triple(&["magADC"]),
+    })
 }
 
 /// Result of an export operation, containing paths of all files that were created.
@@ -270,6 +312,17 @@ impl CsvFieldMap {
             };
 
             field_name_to_lookup.push((csv_name.clone(), trimmed.to_string()));
+        }
+
+        if simulation.imu.is_some() && imu_keys(header).is_some() {
+            let label = if simulation.imu.is_some_and(|o| o.include_degrees_label) {
+                " (deg)"
+            } else {
+                ""
+            };
+            for axis in ["roll", "pitch", "heading"] {
+                field_name_to_lookup.push((format!("{axis}{label}"), format!("#imu_{axis}")));
+            }
         }
 
         // Add computed fields IMMEDIATELY after I frame fields (like blackbox_decode does)
@@ -477,6 +530,23 @@ fn export_flight_data_to_csv(
     let mut cumulative_energy_mah = 0f32;
     let mut virtual_meter = VirtualCurrentMeter::new();
     let throttle_scaling = ThrottleScaling::from_header(&log.header);
+    let imu_scaling = imu_scaling_from_header(&log.header);
+    let imu_setup = match (simulation.imu, imu_keys(&log.header)) {
+        (Some(options), Some(keys)) => {
+            if imu_scaling.acc_1g == 0 {
+                anyhow::bail!("Cannot simulate the IMU because acc_1G is 0");
+            }
+            let estimator = ImuEstimator::new(options.declination_degrees);
+            Some((options, keys, estimator))
+        }
+        (Some(_), None) => {
+            eprintln!("Can't simulate the IMU because accelerometer or gyroscope data is missing");
+            None
+        }
+        _ => None,
+    };
+    let mut imu_setup = imu_setup;
+    let mut attitude = crate::imu::Attitude::default();
     let virtual_params = simulation
         .current_meter
         .as_ref()
@@ -502,6 +572,21 @@ fn export_flight_data_to_csv(
             last_timestamp_us = *timestamp;
         }
 
+        if let Some((options, keys, estimator)) = imu_setup.as_mut() {
+            let read = |key: &String| frame.data.get(key).copied().unwrap_or(0) as i16;
+            let gyro = [
+                read(&keys.gyro[0]),
+                read(&keys.gyro[1]),
+                read(&keys.gyro[2]),
+            ];
+            let acc = [read(&keys.acc[0]), read(&keys.acc[1]), read(&keys.acc[2])];
+            let mag = match (&keys.mag, options.ignore_mag) {
+                (Some(m), false) => Some([read(&m[0]), read(&m[1]), read(&m[2])]),
+                _ => None,
+            };
+            attitude = estimator.update(gyro, acc, mag, *timestamp as u32, &imu_scaling);
+        }
+
         if let Some((offset, scale)) = virtual_params {
             // Frames without rcCommand[3] leave the estimate unchanged
             if let Some(throttle) = frame.data.get("rcCommand[3]").copied() {
@@ -521,7 +606,14 @@ fn export_flight_data_to_csv(
             }
 
             // Fast path for special fields using pre-computed indices
-            if csv_name == "time (us)" {
+            if let Some(axis) = lookup_name.strip_prefix("#imu_") {
+                let radians = match axis {
+                    "roll" => attitude.roll,
+                    "pitch" => attitude.pitch,
+                    _ => attitude.heading,
+                };
+                write!(writer, "{:.2}", radians_to_degrees(radians))?;
+            } else if csv_name == "time (us)" {
                 write!(writer, "{}", *timestamp as i32)?;
             } else if csv_name == "loopIteration" {
                 let value = frame
@@ -1313,6 +1405,7 @@ mod tests {
     fn test_simulated_current_meter_columns() -> Result<()> {
         let simulation = SimulationOptions {
             current_meter: Some(CurrentMeterParams::default()),
+            ..SimulationOptions::default()
         };
         let lines = simulated_csv_lines(&simulation)?;
         assert!(lines[0].ends_with("currentVirtual (A), energyCumulativeVirtual (mAh)"));
@@ -1339,6 +1432,7 @@ mod tests {
                 offset: None,
                 scale: Some(-100),
             }),
+            ..SimulationOptions::default()
         };
         let lines = simulated_csv_lines(&simulation)?;
         // 21000 * -100 / 100 = -21000 mA
@@ -1360,5 +1454,112 @@ mod tests {
         let lines = simulated_csv_lines_with_headers(&["H rc_command_scale:1000"], 0, &simulation)?;
         assert!(lines[2].ends_with("0.000, 0"), "{}", lines[2]);
         Ok(())
+    }
+
+    #[cfg(feature = "csv")]
+    fn imu_csv_result(
+        fields: &[&str],
+        extra_headers: &[&str],
+        options: ImuOptions,
+    ) -> Result<Vec<String>> {
+        let mut log = BBLLog::new(1, 1);
+        log.header.i_frame_def.field_names = fields.iter().map(|s| s.to_string()).collect();
+        log.header.all_headers = extra_headers.iter().map(|s| s.to_string()).collect();
+        for (iteration, time) in [(0u32, 1_000_000u64), (1, 1_001_000)] {
+            let mut data = HashMap::new();
+            for name in fields {
+                let value = match *name {
+                    "accSmooth[2]" => 2048,
+                    "time" => time as i32,
+                    _ => 0,
+                };
+                data.insert(name.to_string(), value);
+            }
+            log.frames.push(DecodedFrame {
+                frame_type: if iteration == 0 { 'I' } else { 'P' },
+                timestamp_us: time,
+                loop_iteration: iteration,
+                data,
+            });
+        }
+        let temp_dir = TempDir::new()?;
+        let export_opts = ExportOptions {
+            csv: true,
+            gpx: false,
+            event: false,
+            output_dir: Some(temp_dir.path().to_str().unwrap().to_string()),
+            force_export: true,
+        };
+        let simulation = SimulationOptions {
+            imu: Some(options),
+            ..SimulationOptions::default()
+        };
+        let report = export_to_csv_with_simulation(
+            &log,
+            &temp_dir.path().join("imu.bbl"),
+            &export_opts,
+            None,
+            &simulation,
+        )?;
+        let text = std::fs::read_to_string(report.csv_path.unwrap())?;
+        Ok(text.lines().map(str::to_string).collect())
+    }
+
+    #[cfg(feature = "csv")]
+    const IMU_FIELDS: [&str; 8] = [
+        "loopIteration",
+        "time",
+        "gyroADC[0]",
+        "gyroADC[1]",
+        "gyroADC[2]",
+        "accSmooth[0]",
+        "accSmooth[1]",
+        "accSmooth[2]",
+    ];
+
+    #[test]
+    #[cfg(feature = "csv")]
+    fn test_simulated_imu_columns_for_level_still_sensor() -> Result<()> {
+        let lines = imu_csv_result(&IMU_FIELDS, &["H acc_1G:2048"], ImuOptions::default())?;
+        assert!(lines[0].ends_with("accSmooth[2], roll, pitch, heading"));
+        // Level and still: all three angles are zero (pitch prints as -0.00, as in the reference)
+        let cells: Vec<&str> = lines[1].split(", ").collect();
+        let angles: Vec<f64> = cells[cells.len() - 3..]
+            .iter()
+            .map(|v| v.trim().parse().unwrap())
+            .collect();
+        assert!(angles.iter().all(|a| a.abs() < 0.005), "{}", lines[1]);
+        let labelled = imu_csv_result(
+            &IMU_FIELDS,
+            &["H acc_1G:2048"],
+            ImuOptions {
+                include_degrees_label: true,
+                ..ImuOptions::default()
+            },
+        )?;
+        assert!(labelled[0].ends_with("roll (deg), pitch (deg), heading (deg)"));
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(feature = "csv")]
+    fn test_simulated_imu_skipped_without_gyro_fields() -> Result<()> {
+        let fields = [
+            "loopIteration",
+            "time",
+            "accSmooth[0]",
+            "accSmooth[1]",
+            "accSmooth[2]",
+        ];
+        let lines = imu_csv_result(&fields, &[], ImuOptions::default())?;
+        assert_eq!(lines[0].split(", ").count(), fields.len());
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(feature = "csv")]
+    fn test_simulated_imu_rejects_zero_acc_1g() {
+        let result = imu_csv_result(&IMU_FIELDS, &["H acc_1G:0"], ImuOptions::default());
+        assert!(result.is_err());
     }
 }

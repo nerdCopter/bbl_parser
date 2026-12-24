@@ -86,6 +86,7 @@ pub mod current_meter;
 pub mod error;
 pub mod export;
 pub mod filters;
+pub mod imu;
 pub mod parser;
 pub mod types;
 
@@ -101,6 +102,8 @@ pub use error::*;
 pub use export::*;
 #[allow(ambiguous_glob_reexports)]
 pub use filters::*;
+#[allow(ambiguous_glob_reexports)]
+pub use imu::*;
 #[allow(ambiguous_glob_reexports)]
 pub use parser::*;
 #[allow(ambiguous_glob_reexports)]

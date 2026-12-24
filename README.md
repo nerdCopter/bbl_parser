@@ -73,6 +73,15 @@ Options:
       --gps               Alias for --gpx: Export GPS data to GPX XML files
       --event             Export event data (E frames) to JSONL files
   -F, --force-export      Force export of all logs, bypassing smart filtering
+      --simulate-imu      Add roll, pitch and heading columns (degrees) estimated from
+                          gyro, accelerometer and magnetometer fields
+      --imu-ignore-mag    Estimate heading from the gyro only
+      --include-imu-degrees
+                          Label the IMU columns with (deg)
+      --declination <DEG.MIN>
+                          Magnetic declination in degrees.minutes (e.g. -12.58)
+      --declination-dec <DEGREES>
+                          Magnetic declination in decimal degrees (e.g. -12.97)
       --simulate-current-meter
                           Add currentVirtual (A) and energyCumulativeVirtual (mAh) columns
                           estimated from throttle (rcCommand[3])
