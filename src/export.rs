@@ -407,8 +407,9 @@ pub fn export_to_csv_with_units(
     base_name_override: Option<&str>,
     units: &UnitOptions,
 ) -> Result<ExportReport> {
+    // Raw mode applies no predictors, so the heuristic would read residuals.
     let (should_skip, reason) =
-        crate::filters::should_skip_export(log, export_options.force_export);
+        crate::filters::should_skip_export(log, export_options.force_export || units.raw);
     if should_skip {
         return Ok(ExportReport {
             skip_reason: Some(reason),
@@ -528,6 +529,18 @@ pub fn export_flight_data_to_writer_with_units<W: Write>(
     writer: &mut W,
     units: &UnitOptions,
 ) -> Result<()> {
+    // `raw` means no conversions and no unit suffixes, whatever the other fields say.
+    let raw_units;
+    let units = if units.raw {
+        raw_units = UnitOptions {
+            merge_gps: units.merge_gps,
+            gps_speed: units.gps_speed,
+            ..UnitOptions::raw()
+        };
+        &raw_units
+    } else {
+        units
+    };
     // Build optimized field mapping
     let csv_map = CsvFieldMap::new(&log.header, units);
     let field_names: Vec<&str> = csv_map
@@ -1681,6 +1694,22 @@ mod tests {
         assert!(text.starts_with(
             "loopIteration, time (us), vbatLatest (V), amperageLatest (A), gyroADC[0], energyCumulative (mAh)\n"
         ));
+    }
+
+    #[cfg(feature = "csv")]
+    #[test]
+    fn test_raw_flag_alone_gives_raw_header() {
+        let log = unit_test_log();
+        let flag_only = UnitOptions {
+            raw: true,
+            ..UnitOptions::default()
+        };
+        let expected = export_with(&log, &UnitOptions::raw());
+        let got = export_with(&log, &flag_only);
+        assert_eq!(got[0], expected[0]);
+        assert_eq!(got, expected);
+        assert!(got[0].iter().any(|h| h == "vbatLatest"));
+        assert!(got[0].iter().any(|h| h == "amperageLatest"));
     }
 
     #[cfg(feature = "csv")]

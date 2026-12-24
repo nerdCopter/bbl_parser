@@ -1025,7 +1025,8 @@ fn parse_bbl_file_streaming(
         }
 
         // Check if we should skip exports for this log
-        let (should_skip, reason) = should_skip_export(&log, export_options.force_export);
+        let (should_skip, reason) =
+            should_skip_export(&log, export_options.force_export || cli.units.raw);
         if should_skip {
             status!("Skipping exports for this log: {}", reason);
             processed_logs += 1;
