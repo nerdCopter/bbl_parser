@@ -191,6 +191,9 @@ fn index_beyond_usize_is_out_of_range_not_wrapped() {
     // 2^32 + 1 would wrap to 1 on a 32-bit usize with a plain cast
     let out = run(&["-F", "--index", "4294967297", f.to_str().unwrap()]);
     assert!(!out.status.success());
+    let err = s(&out.stderr);
+    assert!(err.contains("Couldn't load log #"), "{err}");
+    assert!(err.contains("logs in total"), "{err}");
     assert!(!tmp.path().join("fixture.01.csv").exists());
 }
 
