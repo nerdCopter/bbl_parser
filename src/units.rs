@@ -290,8 +290,9 @@ pub fn gyro_scale_radians_per_microsecond(header: &BBLHeader) -> Option<f32> {
 pub fn gyro_to_unit(raw: i32, scale: f32, unit: RotationUnit) -> f64 {
     let radians = scale as f64 * MICROSECONDS_PER_SECOND * raw as f64;
     match unit {
+        RotationUnit::Raw => raw as f64,
         RotationUnit::RadiansPerSecond => radians,
-        _ => radians * (180.0 / std::f64::consts::PI),
+        RotationUnit::DegreesPerSecond => radians * (180.0 / std::f64::consts::PI),
     }
 }
 
@@ -299,8 +300,9 @@ pub fn gyro_to_unit(raw: i32, scale: f32, unit: RotationUnit) -> f64 {
 pub fn acceleration_to_unit(raw: i32, acc_1g: i32, unit: AccelerationUnit) -> f64 {
     let gs = raw as f64 / acc_1g as f64;
     match unit {
+        AccelerationUnit::Raw => raw as f64,
         AccelerationUnit::MetersPerSecondSquared => gs * ACCELERATION_DUE_TO_GRAVITY,
-        _ => gs,
+        AccelerationUnit::Gs => gs,
     }
 }
 
@@ -308,8 +310,9 @@ pub fn acceleration_to_unit(raw: i32, acc_1g: i32, unit: AccelerationUnit) -> f6
 pub fn height_to_unit(raw: i32, unit: HeightUnit) -> f64 {
     let meters = raw as f64 / 100.0;
     match unit {
+        HeightUnit::Centimeters | HeightUnit::Raw => raw as f64,
         HeightUnit::Feet => meters * FEET_PER_METER,
-        _ => meters,
+        HeightUnit::Meters => meters,
     }
 }
 
@@ -376,6 +379,46 @@ mod tests {
         assert!(
             (gyro_to_unit(180, scale, RotationUnit::RadiansPerSecond) - std::f64::consts::PI).abs()
                 < 1e-3
+        );
+    }
+
+    #[test]
+    fn height_to_unit_covers_every_variant() {
+        assert_eq!(height_to_unit(12345, HeightUnit::Centimeters), 12345.0);
+        assert_eq!(height_to_unit(12345, HeightUnit::Raw), 12345.0);
+        assert_eq!(height_to_unit(12345, HeightUnit::Meters), 123.45);
+        assert!((height_to_unit(12345, HeightUnit::Feet) - 123.45 * 3.28084).abs() < 1e-6);
+        assert_eq!(height_to_unit(-250, HeightUnit::Centimeters), -250.0);
+    }
+
+    #[test]
+    fn gyro_to_unit_covers_every_variant() {
+        let scale = (1.0f64 * (std::f64::consts::PI / 180.0) * 0.000001) as f32;
+        assert_eq!(gyro_to_unit(180, scale, RotationUnit::Raw), 180.0);
+        assert_eq!(gyro_to_unit(-7, scale, RotationUnit::Raw), -7.0);
+        assert!((gyro_to_unit(180, scale, RotationUnit::DegreesPerSecond) - 180.0).abs() < 1e-3);
+        assert!(
+            (gyro_to_unit(180, scale, RotationUnit::RadiansPerSecond) - std::f64::consts::PI).abs()
+                < 1e-3
+        );
+    }
+
+    #[test]
+    fn acceleration_to_unit_covers_every_variant() {
+        assert_eq!(
+            acceleration_to_unit(4096, 2048, AccelerationUnit::Raw),
+            4096.0
+        );
+        assert_eq!(acceleration_to_unit(4096, 2048, AccelerationUnit::Gs), 2.0);
+        assert!(
+            (acceleration_to_unit(4096, 2048, AccelerationUnit::MetersPerSecondSquared)
+                - 2.0 * 9.80665)
+                .abs()
+                < 1e-12
+        );
+        assert_eq!(
+            acceleration_to_unit(-512, 2048, AccelerationUnit::Raw),
+            -512.0
         );
     }
 
