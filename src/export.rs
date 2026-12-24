@@ -5,7 +5,9 @@
 
 use crate::conversion::*;
 #[cfg(feature = "csv")]
-use crate::current_meter::{resolve_current_meter_params, CurrentMeterParams, VirtualCurrentMeter};
+use crate::current_meter::{
+    resolve_current_meter_params, CurrentMeterParams, ThrottleScaling, VirtualCurrentMeter,
+};
 #[cfg(feature = "csv")]
 use crate::imu::{imu_scaling_from_header, radians_to_degrees, ImuEstimator, ImuOptions};
 use crate::types::*;
@@ -527,6 +529,7 @@ fn export_flight_data_to_csv(
     // Optimized CSV writing with pre-computed mappings
     let mut cumulative_energy_mah = 0f32;
     let mut virtual_meter = VirtualCurrentMeter::new();
+    let throttle_scaling = ThrottleScaling::from_header(&log.header);
     let imu_scaling = imu_scaling_from_header(&log.header);
     let imu_setup = match (simulation.imu, imu_keys(&log.header)) {
         (Some(options), Some(keys)) => {
@@ -587,7 +590,12 @@ fn export_flight_data_to_csv(
         if let Some((offset, scale)) = virtual_params {
             // Frames without rcCommand[3] leave the estimate unchanged
             if let Some(throttle) = frame.data.get("rcCommand[3]").copied() {
-                virtual_meter.update(offset, scale, throttle as i16, *timestamp as u32);
+                virtual_meter.update(
+                    offset,
+                    scale,
+                    throttle_scaling.throttle(throttle),
+                    *timestamp as u32,
+                );
             }
         }
 
@@ -1343,12 +1351,25 @@ mod tests {
     }
     #[cfg(feature = "csv")]
     fn simulated_csv_lines(simulation: &SimulationOptions) -> Result<Vec<String>> {
+        simulated_csv_lines_with_headers(&[], 2000, simulation)
+    }
+
+    #[cfg(feature = "csv")]
+    fn simulated_csv_lines_with_headers(
+        headers: &[&str],
+        throttle_value: i32,
+        simulation: &SimulationOptions,
+    ) -> Result<Vec<String>> {
         let mut log = BBLLog::new(1, 1);
+        log.header.all_headers = headers.iter().map(|s| s.to_string()).collect();
         log.header.i_frame_def.field_names = ["loopIteration", "time", "rcCommand[3]"]
             .iter()
             .map(|s| s.to_string())
             .collect();
-        for (iteration, time, throttle) in [(0, 1_000_000u64, 2000), (1, 4_600_000, 2000)] {
+        for (iteration, time, throttle) in [
+            (0, 1_000_000u64, throttle_value),
+            (1, 4_600_000, throttle_value),
+        ] {
             log.frames.push(DecodedFrame {
                 frame_type: if iteration == 0 { 'I' } else { 'P' },
                 timestamp_us: time,
@@ -1418,6 +1439,23 @@ mod tests {
         assert!(lines[2].ends_with("-21.000, -21"), "{}", lines[2]);
         Ok(())
     }
+    #[test]
+    #[cfg(feature = "csv")]
+    fn test_simulated_current_meter_normalized_throttle() -> Result<()> {
+        let simulation = SimulationOptions {
+            current_meter: Some(CurrentMeterParams::default()),
+            ..SimulationOptions::default()
+        };
+        // rc_command_scale 1000: a logged 1000 is full throttle (2000 equivalent)
+        let lines =
+            simulated_csv_lines_with_headers(&["H rc_command_scale:1000"], 1000, &simulation)?;
+        assert!(lines[2].ends_with("84.000, 84"), "{}", lines[2]);
+        // Logged 0 is zero throttle: idle current only
+        let lines = simulated_csv_lines_with_headers(&["H rc_command_scale:1000"], 0, &simulation)?;
+        assert!(lines[2].ends_with("0.000, 0"), "{}", lines[2]);
+        Ok(())
+    }
+
     #[cfg(feature = "csv")]
     fn imu_csv_result(
         fields: &[&str],
