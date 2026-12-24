@@ -255,3 +255,20 @@ fn without_new_flags_every_log_is_exported() {
         assert!(tmp.path().join(format!("fixture.0{n}.csv")).exists());
     }
 }
+
+#[test]
+fn raw_mode_does_not_apply_the_skip_heuristic() {
+    let tmp = TempDir::new().unwrap();
+    let f = write_fixture(tmp.path(), 1);
+    let csv = tmp.path().join("fixture.csv");
+
+    // Without --raw and without -F the small fixture is skipped.
+    let out = run(&[f.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", s(&out.stderr));
+    assert!(!csv.exists(), "normal mode must skip this fixture");
+
+    // --raw applies no predictors, so the heuristic must not run.
+    let out = run(&["--raw", f.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", s(&out.stderr));
+    assert!(csv.exists(), "--raw must export without -F");
+}
