@@ -86,7 +86,7 @@ pub fn convert_gps_coordinate(raw_value: i32) -> f64 {
 
 /// Convert GPS altitude with firmware-aware unit conversion
 pub fn convert_gps_altitude(raw_value: i32, firmware_revision: &str) -> f64 {
-    // INAV writes whole meters in every release; header reads "INAV x.y.z".
+    // INAV writes whole meters in releases 1.9.1 - 9.0.1 and master as of bbc055369; header reads "INAV x.y.z".
     if firmware_revision.to_ascii_lowercase().starts_with("inav") {
         return raw_value as f64 / GPS_ALT_DIVISOR_INAV;
     }
@@ -463,7 +463,7 @@ fn is_leap_year(year: u32) -> bool {
 mod tests {
     #[test]
     fn gps_altitude_units_by_firmware() {
-        // INAV: raw is meters in every release (writer: llh.alt / 100)
+        // INAV: raw is meters in releases 1.9.1 - 9.0.1 and master as of bbc055369 (writer: llh.alt / 100)
         for fw in [
             "INAV 1.9.1 (a) X",
             "INAV 2.0.0 (a) X",
