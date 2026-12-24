@@ -82,6 +82,7 @@
 
 // Module declarations
 pub mod conversion;
+pub mod current_meter;
 pub mod error;
 pub mod export;
 pub mod filters;
@@ -92,6 +93,8 @@ pub mod types;
 // This maintains backward compatibility while keeping the implementation flexible
 #[allow(ambiguous_glob_reexports)]
 pub use conversion::*;
+#[allow(ambiguous_glob_reexports)]
+pub use current_meter::*;
 #[allow(ambiguous_glob_reexports)]
 pub use error::*;
 #[allow(ambiguous_glob_reexports)]

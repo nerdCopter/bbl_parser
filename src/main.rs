@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 // Import export functions from crate library
 use bbl_parser::export::{
-    corrected_session_base_name, export_to_csv, export_to_event, export_to_gpx,
+    corrected_session_base_name, export_to_csv_with_simulation, export_to_event, export_to_gpx,
     firmware_prefix_for_revision, vendor_name_for_prefix,
 };
 
@@ -28,6 +28,10 @@ use bbl_parser::conversion::{
 };
 #[cfg(test)]
 use bbl_parser::types::{BBLHeader, DecodedFrame, FrameDefinition, FrameStats};
+
+// Import simulation options from crate library
+use bbl_parser::current_meter::CurrentMeterParams;
+use bbl_parser::export::SimulationOptions;
 
 // Import ExportOptions from crate library
 use bbl_parser::ExportOptions;
@@ -335,6 +339,28 @@ fn build_command() -> Command {
                 )
                 .action(clap::ArgAction::SetTrue),
         )
+        .arg(
+            Arg::new("simulate-current-meter")
+                .long("simulate-current-meter")
+                .help("Add a virtual current estimated from throttle (currentVirtual, energyCumulativeVirtual)")
+                .action(clap::ArgAction::SetTrue),
+        )
+        .arg(
+            Arg::new("sim-current-meter-offset")
+                .long("sim-current-meter-offset")
+                .value_name("CENTIAMPS")
+                .help("Override the idle current offset for --simulate-current-meter")
+                .allow_negative_numbers(true)
+                .value_parser(clap::value_parser!(i16)),
+        )
+        .arg(
+            Arg::new("sim-current-meter-scale")
+                .long("sim-current-meter-scale")
+                .value_name("SCALE")
+                .help("Override the throttle scale for --simulate-current-meter")
+                .allow_negative_numbers(true)
+                .value_parser(clap::value_parser!(i16)),
+        )
 }
 
 fn main() -> Result<()> {
@@ -373,6 +399,14 @@ fn main() -> Result<()> {
         output_dir: output_dir.clone(),
         force_export,
     };
+
+    let mut simulation = SimulationOptions::default();
+    if matches.get_flag("simulate-current-meter") {
+        simulation.current_meter = Some(CurrentMeterParams {
+            offset: matches.get_one::<i16>("sim-current-meter-offset").copied(),
+            scale: matches.get_one::<i16>("sim-current-meter-scale").copied(),
+        });
+    }
 
     let mut processed_files = 0;
 
@@ -466,7 +500,7 @@ fn main() -> Result<()> {
             .unwrap_or("unknown");
         println!("Processing: {filename}");
 
-        match parse_bbl_file_streaming(path, debug, &export_options) {
+        match parse_bbl_file_streaming(path, debug, &export_options, &simulation) {
             Ok(processed_logs) => {
                 if debug {
                     println!(
@@ -723,6 +757,7 @@ fn parse_bbl_file_streaming(
     file_path: &Path,
     debug: bool,
     export_options: &ExportOptions,
+    simulation: &SimulationOptions,
 ) -> Result<usize> {
     if debug {
         println!("=== STREAMING BBL FILE PROCESSING ===");
@@ -810,11 +845,12 @@ fn parse_bbl_file_streaming(
 
         // Export CSV immediately while data is hot in cache
         if export_options.csv {
-            match export_to_csv(
+            match export_to_csv_with_simulation(
                 &log,
                 file_path,
                 export_options,
                 base_name_override.as_deref(),
+                simulation,
             ) {
                 Ok(report) => {
                     if let Some(headers_path) = report.headers_path {
