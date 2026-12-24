@@ -73,6 +73,13 @@ Options:
       --gps               Alias for --gpx: Export GPS data to GPX XML files
       --event             Export event data (E frames) to JSONL files
   -F, --force-export      Force export of all logs, bypassing smart filtering
+      --simulate-current-meter
+                          Add currentVirtual (A) and energyCumulativeVirtual (mAh) columns
+                          estimated from throttle (rcCommand[3])
+      --sim-current-meter-offset <CENTIAMPS>
+                          Override the idle current offset (default: `currentMeter` header, else 0)
+      --sim-current-meter-scale <SCALE>
+                          Override the throttle scale (default: `currentMeter` header, else 400)
   -h, --help              Print help (see more with '--help')
 ```
 

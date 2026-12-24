@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Virtual current meter simulation**: `--simulate-current-meter`, `--sim-current-meter-offset`, `--sim-current-meter-scale` add `currentVirtual (A)` and `energyCumulativeVirtual (mAh)` CSV columns estimated from `rcCommand[3]`, as in blackbox_decode. Library: `current_meter` module, `SimulationOptions`, `export_to_csv_with_simulation`. Off by default; default CSV output is unchanged. Energy integrates from the first frame. blackbox_decode passes the previous frame time (initially -1) to the simulation, so with a non-zero offset its first interval spans the time since zero and its energy column is higher by that amount.
+
 ## [1.1.1] - 2026-09-17
 
 ### Fixed

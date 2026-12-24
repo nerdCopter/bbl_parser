@@ -4,6 +4,8 @@
 //! including CSV, GPX, and Event files.
 
 use crate::conversion::*;
+#[cfg(feature = "csv")]
+use crate::current_meter::{resolve_current_meter_params, CurrentMeterParams, VirtualCurrentMeter};
 use crate::types::*;
 #[cfg(feature = "csv")]
 use anyhow::Context;
@@ -56,6 +58,19 @@ pub struct ExportOptions {
     pub output_dir: Option<String>,
     /// If true, export all logs without applying filtering heuristics
     pub force_export: bool,
+}
+
+/// Optional derived CSV columns, off by default.
+///
+/// Mirrors the `blackbox_decode` simulation flags. Assign fields on a
+/// `SimulationOptions::default()`; new simulations may add fields.
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct SimulationOptions {
+    /// Add `currentVirtual (A)` and `energyCumulativeVirtual (mAh)` columns,
+    /// estimated from `rcCommand[3]`. `None` leaves them out.
+    #[cfg(feature = "csv")]
+    pub current_meter: Option<CurrentMeterParams>,
 }
 
 /// Result of an export operation, containing paths of all files that were created.
@@ -236,7 +251,7 @@ struct CsvFieldMap {
 
 #[cfg(feature = "csv")]
 impl CsvFieldMap {
-    fn new(header: &BBLHeader) -> Self {
+    fn new(header: &BBLHeader, simulation: &SimulationOptions) -> Self {
         let mut field_name_to_lookup = Vec::new();
 
         // I frame fields
@@ -261,6 +276,12 @@ impl CsvFieldMap {
             .any(|(_, lookup)| lookup == "amperageLatest")
         {
             field_name_to_lookup.push(("energyCumulative (mAh)".to_string(), "".to_string()));
+        }
+
+        if simulation.current_meter.is_some() {
+            field_name_to_lookup.push(("currentVirtual (A)".to_string(), "".to_string()));
+            field_name_to_lookup
+                .push(("energyCumulativeVirtual (mAh)".to_string(), "".to_string()));
         }
 
         // S frame fields (with flag formatting)
@@ -302,6 +323,26 @@ pub fn export_to_csv(
     export_options: &ExportOptions,
     base_name_override: Option<&str>,
 ) -> Result<ExportReport> {
+    export_to_csv_with_simulation(
+        log,
+        input_path,
+        export_options,
+        base_name_override,
+        &SimulationOptions::default(),
+    )
+}
+
+/// Export BBL log to CSV format with optional simulated columns.
+///
+/// Behaves like [`export_to_csv`]; `simulation` adds the columns it enables.
+#[cfg(feature = "csv")]
+pub fn export_to_csv_with_simulation(
+    log: &BBLLog,
+    input_path: &Path,
+    export_options: &ExportOptions,
+    base_name_override: Option<&str>,
+    simulation: &SimulationOptions,
+) -> Result<ExportReport> {
     let (should_skip, reason) =
         crate::filters::should_skip_export(log, export_options.force_export);
     if should_skip {
@@ -337,7 +378,7 @@ pub fn export_to_csv(
 
     // Export flight data (I, P, S frames) to main CSV
     let flight_csv_path = output_dir.join(format!("{base_name}{log_suffix}.csv"));
-    export_flight_data_to_csv(log, &flight_csv_path)?;
+    export_flight_data_to_csv(log, &flight_csv_path, simulation)?;
 
     Ok(ExportReport {
         csv_path: Some(flight_csv_path),
@@ -387,13 +428,17 @@ fn export_headers_to_csv(header: &BBLHeader, output_path: &Path) -> Result<()> {
 
 /// Export flight data to CSV file
 #[cfg(feature = "csv")]
-fn export_flight_data_to_csv(log: &BBLLog, output_path: &Path) -> Result<()> {
+fn export_flight_data_to_csv(
+    log: &BBLLog,
+    output_path: &Path,
+    simulation: &SimulationOptions,
+) -> Result<()> {
     let file = File::create(output_path)
         .with_context(|| format!("Failed to create flight data CSV file: {output_path:?}"))?;
     let mut writer = BufWriter::new(file);
 
     // Build optimized field mapping
-    let csv_map = CsvFieldMap::new(&log.header);
+    let csv_map = CsvFieldMap::new(&log.header, simulation);
     let field_names: Vec<String> = csv_map
         .field_name_to_lookup
         .iter()
@@ -428,6 +473,11 @@ fn export_flight_data_to_csv(log: &BBLLog, output_path: &Path) -> Result<()> {
 
     // Optimized CSV writing with pre-computed mappings
     let mut cumulative_energy_mah = 0f32;
+    let mut virtual_meter = VirtualCurrentMeter::new();
+    let virtual_params = simulation
+        .current_meter
+        .as_ref()
+        .map(|overrides| resolve_current_meter_params(&log.header, overrides));
     let mut last_timestamp_us = 0u64;
     let mut latest_s_frame_data: HashMap<String, i32> = HashMap::new();
 
@@ -447,6 +497,13 @@ fn export_flight_data_to_csv(log: &BBLLog, output_path: &Path) -> Result<()> {
                 cumulative_energy_mah += current_amps * time_delta_hours * 1000.0;
             }
             last_timestamp_us = *timestamp;
+        }
+
+        if let Some((offset, scale)) = virtual_params {
+            // Frames without rcCommand[3] leave the estimate unchanged
+            if let Some(throttle) = frame.data.get("rcCommand[3]").copied() {
+                virtual_meter.update(offset, scale, throttle as i16, *timestamp as u32);
+            }
         }
 
         // Write data row using optimized field mapping
@@ -477,6 +534,18 @@ fn export_flight_data_to_csv(log: &BBLLog, output_path: &Path) -> Result<()> {
                 write!(writer, "{:4.2}", convert_amperage_to_amps(raw_value))?;
             } else if csv_name == "energyCumulative (mAh)" {
                 write!(writer, "{:5}", cumulative_energy_mah as i32)?;
+            } else if csv_name == "currentVirtual (A)" {
+                write!(
+                    writer,
+                    "{:.3}",
+                    f64::from(virtual_meter.current_milliamps) / 1000.0
+                )?;
+            } else if csv_name == "energyCumulativeVirtual (mAh)" {
+                write!(
+                    writer,
+                    "{}",
+                    virtual_meter.energy_milliamp_hours.round() as i32
+                )?;
             } else if csv_name.ends_with(" (flags)") {
                 // Handle flag fields - output text values like blackbox_decode.c
                 let raw_value = frame
@@ -1178,6 +1247,81 @@ mod tests {
             report.skip_reason.is_none(),
             "forced export must not carry a skip_reason"
         );
+        Ok(())
+    }
+    #[cfg(feature = "csv")]
+    fn simulated_csv_lines(simulation: &SimulationOptions) -> Result<Vec<String>> {
+        let mut log = BBLLog::new(1, 1);
+        log.header.i_frame_def.field_names = ["loopIteration", "time", "rcCommand[3]"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        for (iteration, time, throttle) in [(0, 1_000_000u64, 2000), (1, 4_600_000, 2000)] {
+            log.frames.push(DecodedFrame {
+                frame_type: if iteration == 0 { 'I' } else { 'P' },
+                timestamp_us: time,
+                loop_iteration: iteration,
+                data: HashMap::from([
+                    ("loopIteration".to_string(), iteration as i32),
+                    ("time".to_string(), time as i32),
+                    ("rcCommand[3]".to_string(), throttle),
+                ]),
+            });
+        }
+        let temp_dir = TempDir::new()?;
+        let export_opts = ExportOptions {
+            csv: true,
+            gpx: false,
+            event: false,
+            output_dir: Some(temp_dir.path().to_str().unwrap().to_string()),
+            force_export: true,
+        };
+        let report = export_to_csv_with_simulation(
+            &log,
+            &temp_dir.path().join("sim.bbl"),
+            &export_opts,
+            None,
+            simulation,
+        )?;
+        let text = std::fs::read_to_string(report.csv_path.unwrap())?;
+        Ok(text.lines().map(str::to_string).collect())
+    }
+
+    #[test]
+    #[cfg(feature = "csv")]
+    fn test_simulated_current_meter_columns() -> Result<()> {
+        let simulation = SimulationOptions {
+            current_meter: Some(CurrentMeterParams::default()),
+        };
+        let lines = simulated_csv_lines(&simulation)?;
+        assert!(lines[0].ends_with("currentVirtual (A), energyCumulativeVirtual (mAh)"));
+        // Defaults offset 0, scale 400, throttle 2000: 84.000 A; 3.6 s gives 84 mAh
+        assert!(lines[1].ends_with("84.000, 0"), "{}", lines[1]);
+        assert!(lines[2].ends_with("84.000, 84"), "{}", lines[2]);
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(feature = "csv")]
+    fn test_simulation_off_adds_no_columns() -> Result<()> {
+        let lines = simulated_csv_lines(&SimulationOptions::default())?;
+        assert!(!lines[0].contains("Virtual"));
+        assert_eq!(lines[0].split(", ").count(), 3);
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(feature = "csv")]
+    fn test_simulated_current_meter_scale_override() -> Result<()> {
+        let simulation = SimulationOptions {
+            current_meter: Some(CurrentMeterParams {
+                offset: None,
+                scale: Some(-100),
+            }),
+        };
+        let lines = simulated_csv_lines(&simulation)?;
+        // 21000 * -100 / 100 = -21000 mA
+        assert!(lines[2].ends_with("-21.000, -21"), "{}", lines[2]);
         Ok(())
     }
 }
