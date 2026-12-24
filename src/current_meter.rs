@@ -84,6 +84,54 @@ pub fn header_current_meter_params(header: &BBLHeader) -> (i16, i16) {
         .unwrap_or((DEFAULT_CURRENT_METER_OFFSET, DEFAULT_CURRENT_METER_SCALE))
 }
 
+/// Converts a logged `rcCommand[3]` to the 1000 to 2000 throttle range the
+/// virtual meter formula expects.
+///
+/// Newer firmware logs `rcCommand` normalized and multiplied by the header
+/// `rc_command_scale`, and by 10 more when `blackbox_high_resolution` is set.
+/// Older firmware logs the 1000 to 2000 value directly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThrottleScaling {
+    command_scale: Option<i32>,
+    divisor: i32,
+}
+
+impl ThrottleScaling {
+    /// Reads `rc_command_scale` and `blackbox_high_resolution` from the log headers.
+    pub fn from_header(header: &BBLHeader) -> Self {
+        let mut command_scale = None;
+        let mut divisor = 1;
+        for line in &header.all_headers {
+            let Some((name, value)) = line
+                .trim()
+                .strip_prefix("H ")
+                .and_then(|l| l.split_once(':'))
+            else {
+                continue;
+            };
+            match (name.trim(), value.trim().parse::<i32>()) {
+                ("rc_command_scale", Ok(v)) if v > 0 => command_scale = Some(v),
+                ("blackbox_high_resolution", Ok(v)) if v > 0 => divisor = 10,
+                _ => {}
+            }
+        }
+        Self {
+            command_scale,
+            divisor,
+        }
+    }
+
+    /// Returns the throttle in the 1000 to 2000 range for a logged `rcCommand[3]`.
+    pub fn throttle(&self, raw: i32) -> i16 {
+        let value = raw / self.divisor;
+        let throttle = match self.command_scale {
+            Some(scale) => 1000 + (i64::from(value) * 1000 / i64::from(scale)),
+            None => i64::from(value),
+        };
+        throttle.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16
+    }
+}
+
 /// Resolves the parameters to use: override, else header, else default.
 pub fn resolve_current_meter_params(
     header: &BBLHeader,
@@ -154,6 +202,28 @@ mod tests {
             header_current_meter_params(&h),
             (DEFAULT_CURRENT_METER_OFFSET, DEFAULT_CURRENT_METER_SCALE)
         );
+    }
+
+    #[test]
+    fn throttle_scaling_covers_legacy_normalized_and_high_resolution() {
+        let legacy = ThrottleScaling::from_header(&header_with(&[]));
+        assert_eq!(legacy.throttle(1500), 1500);
+        let normalized = ThrottleScaling::from_header(&header_with(&["H rc_command_scale:1000"]));
+        assert_eq!(normalized.throttle(0), 1000);
+        assert_eq!(normalized.throttle(911), 1911);
+        assert_eq!(normalized.throttle(1000), 2000);
+        let high_res = ThrottleScaling::from_header(&header_with(&[
+            "H rc_command_scale:1000",
+            "H blackbox_high_resolution:1",
+        ]));
+        assert_eq!(high_res.throttle(9110), 1911);
+        let off = ThrottleScaling::from_header(&header_with(&["H blackbox_high_resolution:0"]));
+        assert_eq!(off.throttle(1500), 1500);
+        // Malformed or zero scale falls back to the legacy reading
+        let bad = ThrottleScaling::from_header(&header_with(&["H rc_command_scale:0"]));
+        assert_eq!(bad.throttle(1500), 1500);
+        // Out-of-range raw values clamp instead of overflowing
+        assert_eq!(normalized.throttle(i32::MAX), i16::MAX);
     }
 
     #[test]
