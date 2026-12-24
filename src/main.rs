@@ -331,6 +331,10 @@ fn unit_options_from_matches(matches: &clap::ArgMatches) -> UnitOptions {
                 .get_one("unit-gps-speed")
                 .copied()
                 .unwrap_or(defaults.gps_speed),
+            flags: matches
+                .get_one("unit-flags")
+                .copied()
+                .unwrap_or(defaults.flags),
             ..UnitOptions::raw()
         }
     } else {
@@ -1559,7 +1563,10 @@ mod tests {
         assert!(units.raw);
         assert_eq!(units.vbat, VbatUnit::Raw);
         assert_eq!(units.gps_speed, GpsSpeedUnit::KilometersPerHour);
+        assert_eq!(units.flags, FlagsUnit::Flags);
         assert!(!units.merge_gps);
+        let matches = parse_args(&["--raw", "--unit-flags", "raw"]).unwrap();
+        assert_eq!(unit_options_from_matches(&matches).flags, FlagsUnit::Raw);
         let matches = parse_args(&["--merge-gps", "--unit-gps-speed", "mph"]).unwrap();
         let units = unit_options_from_matches(&matches);
         assert!(units.merge_gps && !units.raw);

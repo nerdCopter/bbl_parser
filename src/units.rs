@@ -193,8 +193,8 @@ pub struct UnitOptions {
     pub gps_speed: GpsSpeedUnit,
     /// `--merge-gps`: append the GPS fields to the flight-data CSV.
     pub merge_gps: bool,
-    /// `--raw`: no unit suffixes, frames in stream order. Flag fields still
-    /// print as names, like `blackbox_decode`.
+    /// `--raw`: no unit suffixes, frames in stream order. Flag fields keep the
+    /// requested `flags` form (names by default), like `blackbox_decode`.
     pub raw: bool,
 }
 

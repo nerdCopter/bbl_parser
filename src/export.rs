@@ -535,6 +535,7 @@ pub fn export_flight_data_to_writer_with_units<W: Write>(
         raw_units = UnitOptions {
             merge_gps: units.merge_gps,
             gps_speed: units.gps_speed,
+            flags: units.flags,
             ..UnitOptions::raw()
         };
         &raw_units
@@ -1792,6 +1793,35 @@ mod tests {
         );
         assert_eq!(rows[0].last().unwrap(), "flightModeFlags");
         assert_eq!(rows[1].last().unwrap(), "3");
+    }
+
+    #[cfg(feature = "csv")]
+    #[test]
+    fn test_raw_mode_keeps_requested_flags_unit() {
+        let mut log = unit_test_log();
+        log.header.s_frame_def =
+            FrameDefinition::from_field_names(vec!["time".into(), "flightModeFlags".into()]);
+        // bit 0 and bit 1 set: ANGLE_MODE and HORIZON_MODE, decimal 3
+        log.frames[0].data.insert("flightModeFlags".into(), 3);
+        let names = export_with(
+            &log,
+            &UnitOptions {
+                raw: true,
+                ..UnitOptions::default()
+            },
+        );
+        assert_eq!(names[0].last().unwrap(), "flightModeFlags");
+        assert_eq!(names[1].last().unwrap(), "ANGLE_MODE|HORIZON_MODE");
+        let number = export_with(
+            &log,
+            &UnitOptions {
+                raw: true,
+                flags: FlagsUnit::Raw,
+                ..UnitOptions::default()
+            },
+        );
+        assert_eq!(number[0].last().unwrap(), "flightModeFlags");
+        assert_eq!(number[1].last().unwrap(), "3");
     }
 
     #[cfg(feature = "csv")]
