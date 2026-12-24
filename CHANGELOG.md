@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Attitude simulation**: `--simulate-imu`, `--imu-ignore-mag`, `--include-imu-degrees`, `--declination` and `--declination-dec` add `roll`, `pitch` and `heading` CSV columns (degrees) from gyro, accelerometer and optional magnetometer fields, using the complementary filter of blackbox_decode. Library: `imu` module and `SimulationOptions::imu`. Off by default; default CSV output is unchanged. The filter uses each frame's own time step; blackbox_decode uses the previous frame's time, so its angles differ on logs with uneven frame spacing. A log without gyro or accelerometer fields gets no columns.
 - **Virtual current meter simulation**: `--simulate-current-meter`, `--sim-current-meter-offset`, `--sim-current-meter-scale` add `currentVirtual (A)` and `energyCumulativeVirtual (mAh)` CSV columns estimated from `rcCommand[3]`, as in blackbox_decode. Library: `current_meter` module, `SimulationOptions`, `export_to_csv_with_simulation`. Off by default; default CSV output is unchanged. Energy integrates from the first frame. blackbox_decode passes the previous frame time (initially -1) to the simulation, so with a non-zero offset its first interval spans the time since zero and its energy column is higher by that amount.
 
 ## [1.1.1] - 2026-09-17
