@@ -58,13 +58,16 @@ impl Default for ImuScaling {
 
 /// Reads `acc_1G` and `gyro_scale` from the log headers.
 ///
-/// A `Firmware type` other than `Cleanflight` marks the legacy scale that is
-/// already in radians per microsecond; every other log gets the degrees per
-/// second to radians per microsecond conversion.
+/// Every firmware except legacy Baseflight logs gyro samples in degrees per
+/// second with a `gyro_scale` of 1.0, so the scale becomes radians per
+/// microsecond (`scale * pi / 180 * 1e-6`). Betaflight, EmuFlight and INAV all
+/// take this path. With `blackbox_high_resolution` the firmware logs gyro
+/// samples ten times larger, so the scale shrinks by ten.
 pub fn imu_scaling_from_header(header: &BBLHeader) -> ImuScaling {
     let mut scaling = ImuScaling::default();
     let mut raw_gyro_scale = None;
     let mut legacy_scale = false;
+    let mut high_resolution = false;
     for line in &header.all_headers {
         let Some((name, value)) = line
             .trim()
@@ -86,15 +89,23 @@ pub fn imu_scaling_from_header(header: &BBLHeader) -> ImuScaling {
                     raw_gyro_scale = Some(f32::from_bits(bits));
                 }
             }
-            "Firmware type" => legacy_scale = value != "Cleanflight",
+            "Firmware type" => legacy_scale = value.eq_ignore_ascii_case("Baseflight"),
+            "blackbox_high_resolution" => {
+                high_resolution = value.parse::<i32>().is_ok_and(|v| v > 0);
+            }
             _ => {}
         }
     }
     if let Some(scale) = raw_gyro_scale {
-        scaling.gyro_scale = if legacy_scale {
+        let converted = if legacy_scale {
             scale
         } else {
             (f64::from(scale) * (std::f64::consts::PI / 180.0) * 0.000001) as f32
+        };
+        scaling.gyro_scale = if high_resolution {
+            converted / 10.0
+        } else {
+            converted
         };
     }
     scaling
@@ -353,16 +364,39 @@ mod tests {
     }
 
     #[test]
-    fn scaling_converts_cleanflight_gyro_scale() {
-        // 0x3f800000 = 1.0 deg/s per count; result is radians per microsecond
+    fn scaling_converts_degrees_per_second_for_every_modern_firmware() {
+        // 0x3f800000 = 1.0; result is radians per microsecond per raw count
+        let expected = std::f64::consts::PI / 180.0 * 1e-6;
+        for firmware in ["Cleanflight", "Betaflight"] {
+            let h = header_with(&[
+                &format!("H Firmware type:{firmware}"),
+                "H gyro_scale:0x3f800000",
+                "H acc_1G:2048",
+            ]);
+            let s = imu_scaling_from_header(&h);
+            assert_eq!(s.acc_1g, 2048);
+            assert!(
+                (f64::from(s.gyro_scale) - expected).abs() < 1e-14,
+                "{firmware}"
+            );
+        }
+    }
+
+    #[test]
+    fn scaling_divides_by_ten_for_high_resolution_logs() {
         let h = header_with(&[
-            "H Firmware type:Cleanflight",
+            "H Firmware type:Betaflight",
             "H gyro_scale:0x3f800000",
-            "H acc_1G:2048",
+            "H blackbox_high_resolution:1",
         ]);
-        let s = imu_scaling_from_header(&h);
-        assert_eq!(s.acc_1g, 2048);
-        assert!((f64::from(s.gyro_scale) - std::f64::consts::PI / 180.0 * 1e-6).abs() < 1e-14);
+        let expected = std::f64::consts::PI / 180.0 * 1e-6 / 10.0;
+        assert!((f64::from(imu_scaling_from_header(&h).gyro_scale) - expected).abs() < 1e-15);
+        let off = header_with(&[
+            "H Firmware type:Betaflight",
+            "H gyro_scale:0x3f800000",
+            "H blackbox_high_resolution:0",
+        ]);
+        assert!(f64::from(imu_scaling_from_header(&off).gyro_scale) > expected * 5.0);
     }
 
     #[test]
